@@ -118,6 +118,7 @@ button:hover {
 button:disabled {
     opacity: .5;
     cursor: not-allowed;
+    transform: none;
 }
 
 .vs {
@@ -170,6 +171,12 @@ button:disabled {
     margin-top: 25px;
 }
 
+.status {
+    color: #aaa;
+    font-size: 13px;
+    margin-top: 15px;
+}
+
 @media(max-width:600px) {
     .battle {
         grid-template-columns: 1fr;
@@ -203,7 +210,9 @@ button:disabled {
             <h2>JOMAA</h2>
             <div class="count" id="jumaaCount">0</div>
             <div class="percent" id="jumaaPercent">0%</div>
-            <button onclick="vote('jumaa')">VOTE JOMAA</button>
+            <button id="jumaaButton" onclick="vote('JOMAA')">
+                VOTE JOMAA
+            </button>
         </div>
 
         <div class="vs">VS</div>
@@ -213,7 +222,9 @@ button:disabled {
             <h2>ALI</h2>
             <div class="count" id="aliCount">0</div>
             <div class="percent" id="aliPercent">0%</div>
-            <button onclick="vote('ali')">VOTE ALI</button>
+            <button id="aliButton" onclick="vote('ALI')">
+                VOTE ALI
+            </button>
         </div>
 
     </div>
@@ -231,56 +242,172 @@ button:disabled {
         </p>
     </div>
 
+    <p class="status" id="status">Connecting to voting server...</p>
+
     <p class="note">
         PUBG VOTING SYSTEM • FAN PROJECT
     </p>
 
 </div>
 
+<!-- Supabase library -->
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+
 <script>
-let jumaa = Number(localStorage.getItem("jumaaVotes")) || 0;
-let ali = Number(localStorage.getItem("aliVotes")) || 0;
 
-function updateResults() {
-    let total = jumaa + ali;
+// SUPABASE CONNECTION
+const SUPABASE_URL = "https://qreyzicyygkaxypoxuap.supabase.co";
 
-    let jumaaPercent = total ? Math.round(jumaa / total * 100) : 50;
-    let aliPercent = total ? 100 - jumaaPercent : 50;
+const SUPABASE_KEY = "sb_publishable_Z0U-NKryw72ASC_6a78lZw_eMzyHi2x";
+
+const db = window.supabase.createClient(
+    SUPABASE_URL,
+    SUPABASE_KEY
+);
+
+// Create a unique ID for this browser
+let voterId = localStorage.getItem("pubg_voter_id");
+
+if (!voterId) {
+    voterId = crypto.randomUUID();
+    localStorage.setItem("pubg_voter_id", voterId);
+}
+
+let hasVoted = localStorage.getItem("pubg_has_voted") === "true";
+
+const jumaaButton = document.getElementById("jumaaButton");
+const aliButton = document.getElementById("aliButton");
+const statusText = document.getElementById("status");
+
+// UPDATE VOTE BUTTONS
+function updateButtons() {
+    jumaaButton.disabled = hasVoted;
+    aliButton.disabled = hasVoted;
+
+    if (hasVoted) {
+        statusText.textContent = "You have already voted on this browser.";
+    }
+}
+
+// LOAD RESULTS FROM SUPABASE
+async function updateResults() {
+
+    const { data, error } = await db
+        .from("votes")
+        .select("candidate");
+
+    if (error) {
+        console.error(error);
+        statusText.textContent = "Connection error. Please refresh the page.";
+        return;
+    }
+
+    let jumaa = 0;
+    let ali = 0;
+
+    data.forEach(vote => {
+        if (vote.candidate === "JOMAA") {
+            jumaa++;
+        }
+
+        if (vote.candidate === "ALI") {
+            ali++;
+        }
+    });
+
+    const total = jumaa + ali;
+
+    const jumaaPercent = total
+        ? Math.round((jumaa / total) * 100)
+        : 50;
+
+    const aliPercent = total
+        ? 100 - jumaaPercent
+        : 50;
 
     document.getElementById("jumaaCount").textContent = jumaa;
     document.getElementById("aliCount").textContent = ali;
 
-    document.getElementById("jumaaPercent").textContent = jumaaPercent + "%";
-    document.getElementById("aliPercent").textContent = aliPercent + "%";
+    document.getElementById("jumaaPercent").textContent =
+        jumaaPercent + "%";
 
-    document.getElementById("jumaaBar").style.width = jumaaPercent + "%";
-    document.getElementById("aliBar").style.width = aliPercent + "%";
+    document.getElementById("aliPercent").textContent =
+        aliPercent + "%";
+
+    document.getElementById("jumaaBar").style.width =
+        jumaaPercent + "%";
+
+    document.getElementById("aliBar").style.width =
+        aliPercent + "%";
 
     document.getElementById("total").textContent = total;
+
+    if (!hasVoted) {
+        statusText.textContent = "LIVE • Connected to voting server";
+    }
 }
 
-function vote(player) {
-    if (localStorage.getItem("hasVoted")) {
+// SUBMIT VOTE
+async function vote(candidate) {
+
+    if (hasVoted) {
         alert("You have already voted!");
         return;
     }
 
-    if (player === "jumaa") {
-        jumaa++;
-        localStorage.setItem("jumaaVotes", jumaa);
-    } else {
-        ali++;
-        localStorage.setItem("aliVotes", ali);
+    if (candidate !== "JOMAA" && candidate !== "ALI") {
+        return;
     }
 
-    localStorage.setItem("hasVoted", "true");
+    jumaaButton.disabled = true;
+    aliButton.disabled = true;
 
-    updateResults();
+    statusText.textContent = "Submitting your vote...";
+
+    const { error } = await db
+        .from("votes")
+        .insert([
+            {
+                candidate: candidate,
+                voter_id: voterId
+            }
+        ]);
+
+    if (error) {
+
+        console.error(error);
+
+        if (error.code === "23505") {
+            hasVoted = true;
+            localStorage.setItem("pubg_has_voted", "true");
+            updateButtons();
+            alert("This browser has already voted!");
+        } else {
+            jumaaButton.disabled = false;
+            aliButton.disabled = false;
+            statusText.textContent = "Vote failed. Please try again.";
+            alert("Could not submit your vote. Please try again.");
+        }
+
+        return;
+    }
+
+    hasVoted = true;
+    localStorage.setItem("pubg_has_voted", "true");
+
+    updateButtons();
+    await updateResults();
 
     alert("Your vote has been counted!");
 }
 
+// INITIALIZE
+updateButtons();
 updateResults();
+
+// REFRESH RESULTS EVERY 3 SECONDS
+setInterval(updateResults, 3000);
+
 </script>
 
 </body>
