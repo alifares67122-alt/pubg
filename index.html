@@ -250,7 +250,6 @@ button:disabled {
 
 </div>
 
-<!-- Supabase library -->
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 
 <script>
@@ -265,7 +264,7 @@ const db = window.supabase.createClient(
     SUPABASE_KEY
 );
 
-// Create a unique ID for this browser
+// UNIQUE BROWSER ID
 let voterId = localStorage.getItem("pubg_voter_id");
 
 if (!voterId) {
@@ -273,23 +272,46 @@ if (!voterId) {
     localStorage.setItem("pubg_voter_id", voterId);
 }
 
-let hasVoted = localStorage.getItem("pubg_has_voted") === "true";
+let currentVote = null;
+let submitting = false;
 
 const jumaaButton = document.getElementById("jumaaButton");
 const aliButton = document.getElementById("aliButton");
 const statusText = document.getElementById("status");
 
-// UPDATE VOTE BUTTONS
-function updateButtons() {
-    jumaaButton.disabled = hasVoted;
-    aliButton.disabled = hasVoted;
+// FIND THIS BROWSER'S CURRENT VOTE
+async function loadMyVote() {
 
-    if (hasVoted) {
-        statusText.textContent = "You have already voted on this browser.";
+    const { data, error } = await db
+        .from("votes")
+        .select("candidate")
+        .eq("voter_id", voterId)
+        .maybeSingle();
+
+    if (error) {
+        console.error(error);
+        statusText.textContent = "Could not load your vote.";
+        return;
+    }
+
+    currentVote = data ? data.candidate : null;
+    showMyVote();
+}
+
+// SHOW CURRENT VOTE
+function showMyVote() {
+
+    if (currentVote) {
+        statusText.textContent =
+            "YOUR CURRENT VOTE: " + currentVote +
+            " • You can change it anytime.";
+    } else {
+        statusText.textContent =
+            "LIVE • Connected to voting server";
     }
 }
 
-// LOAD RESULTS FROM SUPABASE
+// LOAD LIVE RESULTS
 async function updateResults() {
 
     const { data, error } = await db
@@ -298,21 +320,16 @@ async function updateResults() {
 
     if (error) {
         console.error(error);
-        statusText.textContent = "Connection error. Please refresh the page.";
+        statusText.textContent = "Connection error. Please refresh.";
         return;
     }
 
     let jumaa = 0;
     let ali = 0;
 
-    data.forEach(vote => {
-        if (vote.candidate === "JOMAA") {
-            jumaa++;
-        }
-
-        if (vote.candidate === "ALI") {
-            ali++;
-        }
+    data.forEach(item => {
+        if (item.candidate === "JOMAA") jumaa++;
+        if (item.candidate === "ALI") ali++;
     });
 
     const total = jumaa + ali;
@@ -321,9 +338,7 @@ async function updateResults() {
         ? Math.round((jumaa / total) * 100)
         : 50;
 
-    const aliPercent = total
-        ? 100 - jumaaPercent
-        : 50;
+    const aliPercent = 100 - jumaaPercent;
 
     document.getElementById("jumaaCount").textContent = jumaa;
     document.getElementById("aliCount").textContent = ali;
@@ -341,71 +356,111 @@ async function updateResults() {
         aliPercent + "%";
 
     document.getElementById("total").textContent = total;
-
-    if (!hasVoted) {
-        statusText.textContent = "LIVE • Connected to voting server";
-    }
 }
 
-// SUBMIT VOTE
+// SUBMIT OR CHANGE VOTE
 async function vote(candidate) {
 
-    if (hasVoted) {
-        alert("You have already voted!");
+    if (submitting) return;
+
+    if (candidate !== "JOMAA" && candidate !== "ALI") return;
+
+    if (currentVote === candidate) {
+        alert("You already voted for " + candidate);
         return;
     }
 
-    if (candidate !== "JOMAA" && candidate !== "ALI") {
-        return;
-    }
-
+    submitting = true;
     jumaaButton.disabled = true;
     aliButton.disabled = true;
 
-    statusText.textContent = "Submitting your vote...";
+    statusText.textContent = "Saving your vote...";
 
-    const { error } = await db
-        .from("votes")
-        .insert([
-            {
-                candidate: candidate,
-                voter_id: voterId
+    try {
+
+        let error = null;
+
+        if (currentVote) {
+
+            const result = await db
+                .from("votes")
+                .update({ candidate: candidate })
+                .eq("voter_id", voterId)
+                .select("id");
+
+            error = result.error;
+
+            if (!error && (!result.data || result.data.length === 0)) {
+
+                const insertResult = await db
+                    .from("votes")
+                    .insert({
+                        candidate: candidate,
+                        voter_id: voterId
+                    });
+
+                error = insertResult.error;
             }
-        ]);
 
-    if (error) {
-
-        console.error(error);
-
-        if (error.code === "23505") {
-            hasVoted = true;
-            localStorage.setItem("pubg_has_voted", "true");
-            updateButtons();
-            alert("This browser has already voted!");
         } else {
-            jumaaButton.disabled = false;
-            aliButton.disabled = false;
-            statusText.textContent = "Vote failed. Please try again.";
-            alert("Could not submit your vote. Please try again.");
+
+            const result = await db
+                .from("votes")
+                .insert({
+                    candidate: candidate,
+                    voter_id: voterId
+                });
+
+            error = result.error;
+
+            if (error && error.code === "23505") {
+
+                const updateResult = await db
+                    .from("votes")
+                    .update({ candidate: candidate })
+                    .eq("voter_id", voterId);
+
+                error = updateResult.error;
+            }
         }
 
-        return;
+        if (error) {
+            console.error(error);
+            statusText.textContent = "Vote failed. Please try again.";
+            alert("Could not save your vote. Please try again.");
+            return;
+        }
+
+        currentVote = candidate;
+        showMyVote();
+
+        await updateResults();
+
+        alert("Your vote has been saved: " + candidate);
+
+    } catch (err) {
+
+        console.error(err);
+        statusText.textContent = "Something went wrong.";
+
+    } finally {
+
+        submitting = false;
+        jumaaButton.disabled = false;
+        aliButton.disabled = false;
+
     }
-
-    hasVoted = true;
-    localStorage.setItem("pubg_has_voted", "true");
-
-    updateButtons();
-    await updateResults();
-
-    alert("Your vote has been counted!");
 }
 
 // INITIALIZE
-updateButtons();
-updateResults();
+async function initialize() {
+    await loadMyVote();
+    await updateResults();
+}
 
-// REFRESH RESULTS EVERY 3 SECONDS
+initialize();
+
+// LIVE REFRESH EVERY 3 SECONDS
 setInterval(updateResults, 3000);
 
 </script>
